@@ -1,0 +1,13 @@
+services:
+  api:
+    build: .
+    image: buda-portfolio-api:latest
+    container_name: buda-portfolio-api
+    ports:
+      - "3000:3000"
+    environment:
+      # Puedes definir variables si en el futuro las usas
+      - PORT=3000
+    # Para desarrollo caliente, descomenta los volumes y cambia CMD a --reload
+    # volumes:
+    #   - ./src:/app/src:rw
