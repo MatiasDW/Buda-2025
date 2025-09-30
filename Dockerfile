@@ -38,6 +38,11 @@ RUN pip install --no-cache-dir --find-links=/wheels -r requirements.txt \
 # /src/app/main.py, /src/app/clients/..., /src/app/services/..., etc.
 COPY src ./src
 
+# Copy tests into the image
+COPY test ./tests
+# Ensure appuser can write under /app (pytest cache, etc.)
+RUN chown -R appuser:appuser /app
+
 # Cambia a usuario no-root
 USER appuser
 

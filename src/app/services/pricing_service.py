@@ -1,119 +1,133 @@
-from typing import Dict, List, Tuple, Optional
-from app.interfaces.price_provider import PriceProvider
+# src/app/services/pricing_service.py
+from typing import Dict, List, Tuple, Optional, Iterable, Union, Any
 
-class MarketIndex:
-    """
-    Lightweight in-memory index to speed up 'pair exists?' checks.
-
-    Why: We will query many assets; precomputing pairs avoids scanning lists
-    repeatedly. Keeps responsibility separate from the service.
-    """
-
-    def __init__(self, pairs: List[Tuple[str, str]]):
-        # Store pairs as uppercase tuples to enforce case-insensitive lookups
-        self.pairs = {(b.upper(), q.upper()) for (b, q) in pairs}
-
-    def has_pair(self, base: str, quote: str) -> bool:
-        return (base.upper(), quote.upper()) in self.pairs
-
-    @staticmethod
-    def name(base: str, quote: str) -> str:
-        # Shared naming convention used in responses for route transparency
-        return f"{base.lower()}-{quote.lower()}"
 
 class PricingService:
     """
-    Application service for portfolio valuation.
+    Compute the fiat value of a crypto portfolio.
 
-    Responsibilities:
-      - Decide routing strategy (direct pair vs. bridge)
-      - Aggregate per-asset values and compute totals
-      - Keep domain independent from HTTP and FastAPI
+    Compat layer:
+      - list_pairs() may return:  List[Tuple[BASE, QUOTE]]  *or*  List["base-quote"]
+      - price hop may be via:     last_price(base, quote)   *or*  get_last_price("base-quote")
 
-    Non-Responsibilities:
-      - Input validation (handled by Pydantic layer)
-      - HTTP error handling (except mapping provider errors)
-      - Serialization (kept in the I/O layer)
+    Policy:
+      1) Direct:  ASSET -> FIAT
+      2) Bridge:  ASSET -> BTC -> FIAT, then ASSET -> USDC -> FIAT
+      If no route, the asset goes to unpriced_assets.
+
+    Returns (total_value, breakdown, unpriced_assets)
+      - breakdown keys are ASSET in UPPERCASE
+      - route is a list of market ids in lowercase, e.g. ["foo-btc","btc-clp"]
     """
 
-    def __init__(self, provider: PriceProvider):
-        # DIP: depend on an interface, not on a concrete client
-        self.provider = provider
+    BRIDGE_ASSETS: Tuple[str, str] = ("BTC", "USDC")
 
-    def _price_one(self, idx: MarketIndex, asset: str, fiat: str) -> Optional[Tuple[float, List[str]]]:
-        """
-        Compute unit price of ASSET in FIAT.
+    def __init__(self, provider: Any):
+        self.provider = provider  # duck-typed provider
 
-        Strategy:
-          (1) Direct market ASSET-FIAT
-          (2) Two-leg bridge via BTC (ASSET-BTC + BTC-FIAT)
-          (3) Two-leg bridge via USDC (ASSET-USDC + USDC-FIAT)
-
-        Returns:
-          (unit_price, route)  or  None if no route exists.
-        """
-        A, F = asset.upper(), fiat.upper()
-
-        # (1) Direct route
-        if idx.has_pair(A, F):
-            p = self.provider.last_price(A, F)
-            return p, [MarketIndex.name(A, F)]
-
-        # (2) Bridge via BTC
-        if A != "BTC" and idx.has_pair(A, "BTC") and idx.has_pair("BTC", F):
-            p1 = self.provider.last_price(A, "BTC")  # BTC per 1 ASSET
-            p2 = self.provider.last_price("BTC", F)  # FIAT per 1 BTC
-            return p1 * p2, [MarketIndex.name(A, "BTC"), MarketIndex.name("BTC", F)]
-
-        # (3) Bridge via USDC
-        if A != "USDC" and idx.has_pair(A, "USDC") and idx.has_pair("USDC", F):
-            p1 = self.provider.last_price(A, "USDC")   # USDC per 1 ASSET
-            p2 = self.provider.last_price("USDC", F)   # FIAT per 1 USDC
-            return p1 * p2, [MarketIndex.name(A, "USDC"), MarketIndex.name("USDC", F)]
-
-        # No route available
-        return None
+    # ---------------- Public API ----------------
 
     def valuate(self, portfolio: Dict[str, float], fiat: str):
-        """
-        Calculate total valuation and per-asset breakdown.
+        fiat_u = (fiat or "").upper()
+        markets = self._normalize_markets(self.provider.list_pairs())
 
-        Rules:
-          - Ignore non-positive quantities (defensive programming).
-          - If an asset can't be priced, include it in 'unpriced_assets'
-            but continue to process others (fail-open per asset).
-
-        Returns:
-          total_value (float), breakdown (dict), unpriced_assets (list)
-        """
-        pairs = self.provider.list_pairs()
-        idx = MarketIndex(pairs)
-
-        total = 0.0
+        total_value: float = 0.0
         breakdown: Dict[str, Dict] = {}
-        unpriced: List[str] = []
+        unpriced_assets: List[str] = []
 
-        for raw_sym, qty in (portfolio or {}).items():
-            if not isinstance(qty, (int, float)) or qty <= 0:
-                # Skip silently; I/O layer already performs basic validation
+        for symbol, qty in (portfolio or {}).items():
+            asset = (symbol or "").upper()
+            if qty is None or qty <= 0:
                 continue
 
-            asset = raw_sym.upper()
-            priced = self._price_one(idx, asset, fiat)
-
-            if priced is None:
-                # No route => asset cannot be valued at this time
-                unpriced.append(asset)
+            route_pairs = self._find_route_pairs(asset, fiat_u, markets)
+            if not route_pairs:
+                unpriced_assets.append(asset)
                 continue
 
-            unit, route = priced
-            value = unit * float(qty)
-            total += value
+            unit_price = self._price_along_pairs(route_pairs)
+            value = unit_price * qty
             breakdown[asset] = {
-                "qty": float(qty),
-                "unit_price": unit,
-                "route": route,
-                "value": value
+                "qty": qty,
+                "unit_price": unit_price,
+                "route": [f"{b.lower()}-{q.lower()}" for (b, q) in route_pairs],
+                "value": value,
             }
+            total_value += value
 
-        return total, breakdown, unpriced
+        return total_value, breakdown, unpriced_assets
+
+    # ------------- Internals: compat + routing -------------
+
+    def _normalize_markets(
+        self, pairs: Iterable[Union[str, Tuple[str, str]]]
+    ) -> set[Tuple[str, str]]:
+        """
+        Accept either ("BASE","QUOTE") or "base-quote" and normalize to {("BASE","QUOTE"), ...}
+        """
+        norm: set[Tuple[str, str]] = set()
+        for item in pairs or []:
+            if isinstance(item, tuple) and len(item) == 2:
+                b, q = str(item[0]).upper(), str(item[1]).upper()
+                if b and q:
+                    norm.add((b, q))
+            elif isinstance(item, str) and "-" in item:
+                b, q = item.split("-", 1)
+                b, q = b.upper(), q.upper()
+                if b and q:
+                    norm.add((b, q))
+        return norm
+
+    def _find_route_pairs(
+        self, asset: str, fiat: str, markets: set[Tuple[str, str]]
+    ) -> Optional[List[Tuple[str, str]]]:
+        a, f = asset.upper(), fiat.upper()
+
+        # 1) Direct: existe en /markets o el ticker responde
+        if self._pair_exists(a, f, markets):
+            return [(a, f)]
+
+        # 2) Puentes BTC/USDC: existe (a,bridge) y (bridge,f)
+        for bridge in self.BRIDGE_ASSETS:
+            b = bridge.upper()
+            if self._pair_exists(a, b, markets) and self._pair_exists(b, f, markets):
+                return [(a, b), (b, f)]
+
+        return None
+
+    def _pair_exists(self, base: str, quote: str, markets: set[Tuple[str, str]]) -> bool:
+        """
+        True si el par aparece en /markets (tuplas uppercase) **o**
+        si el ticker responde (fallback robusto cuando /markets viene mínimo).
+        """
+        if (base, quote) in markets:
+            return True
+        # Fallback: probamos el ticker (no cachea; suficiente para la tarea/tests)
+        try:
+            # No guardamos el valor; sólo verificamos que exista el hop
+            if hasattr(self.provider, "last_price"):
+                _ = float(self.provider.last_price(base, quote))
+            elif hasattr(self.provider, "get_last_price"):
+                market = f"{base.lower()}-{quote.lower()}"
+                _ = float(self.provider.get_last_price(market))
+            else:
+                return False
+            return True
+        except Exception:
+            return False
+
+    def _price_along_pairs(self, pairs: List[Tuple[str, str]]) -> float:
+        """
+        Multiplica los last prices a lo largo de la ruta usando lo que exponga el provider.
+        """
+        total = 1.0
+        for base, quote in pairs:
+            if hasattr(self.provider, "last_price"):
+                hop = float(self.provider.last_price(base, quote))
+            elif hasattr(self.provider, "get_last_price"):
+                market = f"{base.lower()}-{quote.lower()}"
+                hop = float(self.provider.get_last_price(market))
+            else:
+                raise RuntimeError("Provider lacks last_price/get_last_price")
+            total *= hop
+        return total

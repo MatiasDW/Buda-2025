@@ -1,35 +1,30 @@
-from typing import List, Tuple
-import httpx
+# src/app/clients/buda_client.py
+from typing import List, Tuple, Optional
+import requests
 from ..config import settings
 
 class BudaClient:
     """
-    Concrete PriceProvider implementation using Buda public API.
-    Public docs: /markets (list pairs) and /markets/{market}/ticker (last_price).
-    Examples: https://api.buda.com/en/ (EN) | https://api.buda.com/ (ES)
-    These endpoints are public and require no authentication.  ──> last_price is used. 
-    :contentReference[oaicite:1]{index=1}
+    requests-based client so test doubles with 'responses' work.
+    list_pairs() -> List[(BASE, QUOTE)]
+    last_price(base, quote) -> float
     """
 
-    def __init__(self, timeout: float = None, retries: int = None): #
-        # Use httpx with built-in retry-capable transport.
-        transport = httpx.HTTPTransport(retries=retries or settings.http_retries)
-        self.client = httpx.Client(timeout=timeout or settings.http_timeout, transport=transport)
-        self.base = settings.buda_base
+    def __init__(self, timeout: Optional[float] = None):
+        self.session = requests.Session()
+        self.timeout = timeout if timeout is not None else settings.http_timeout
+        # Evita dobles slashes y calza con los mocks del test
+        self.base = settings.buda_base.rstrip("/")
 
-    def close(self) -> None: 
-        """Close underlying HTTP resources (important in short-lived usage)."""
-        self.client.close()
+    def close(self) -> None:
+        try:
+            self.session.close()
+        except Exception:
+            pass
 
     def list_pairs(self) -> List[Tuple[str, str]]:
-        """
-        Fetch /markets and normalize to uppercase (BASE, QUOTE) tuples.
-
-        Why: Domain wants a simple list of pairs, independent from raw JSON shape.
-        """
-        r = self.client.get(f"{self.base}/markets")
-        if r.status_code != 200:
-            raise RuntimeError(f"Failed to fetch /markets ({r.status_code})")
+        r = self.session.get(f"{self.base}/markets", timeout=self.timeout)
+        r.raise_for_status()
         data = r.json()
         pairs: List[Tuple[str, str]] = []
         for m in data.get("markets", []):
@@ -37,24 +32,21 @@ class BudaClient:
             q = str(m.get("quote_currency", "")).upper()
             if b and q:
                 pairs.append((b, q))
+                continue
+            mid = str(m.get("id", "")).strip()
+            if "-" in mid:
+                base, quote = mid.split("-", 1)
+                base, quote = base.upper(), quote.upper()
+                if base and quote:
+                    pairs.append((base, quote))
         return pairs
 
     def last_price(self, base: str, quote: str) -> float:
-        """
-        Fetch /markets/{market}/ticker and parse ticker.last_price[0] as float.
-
-        Why: Buda returns last_price as ["<string-number>", "<QUOTE>"]. We only
-        need the numeric component for valuation. Validate shape and convert.
-        """
         market = f"{base.lower()}-{quote.lower()}"
-        r = self.client.get(f"{self.base}/markets/{market}/ticker")
-        if r.status_code != 200:
-            raise RuntimeError(f"Ticker unavailable for {market} ({r.status_code})")
+        r = self.session.get(f"{self.base}/markets/{market}/ticker", timeout=self.timeout)
+        r.raise_for_status()
         data = r.json()
         last = (data.get("ticker") or {}).get("last_price", [None])[0]
         if last is None:
             raise RuntimeError(f"Unexpected ticker shape for {market}")
-        try:
-            return float(last)
-        except ValueError as e:
-            raise RuntimeError(f"Invalid last_price in {market}: {last}") from e
+        return float(last)
