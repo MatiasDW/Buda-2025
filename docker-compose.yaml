@@ -8,6 +8,21 @@ services:
     environment:
       # Puedes definir variables si en el futuro las usas
       - PORT=3000
+    volumes:
+      - ./data:/app/data:rw
     # Para desarrollo caliente, descomenta los volumes y cambia CMD a --reload
     # volumes:
     #   - ./src:/app/src:rw
+
+  streamlit:
+    image: buda-portfolio-api:latest
+    container_name: buda-portfolio-streamlit
+    depends_on:
+      - api
+    command: ["streamlit", "run", "streamlit_app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
+    ports:
+      - "8501:8501"
+    environment:
+      - API_BASE=http://api:3000
+    volumes:
+      - ./data:/app/data:rw

@@ -37,17 +37,19 @@ RUN pip install --no-cache-dir --find-links=/wheels -r requirements.txt \
 # Estructura esperada en el contexto:
 # /src/app/main.py, /src/app/clients/..., /src/app/services/..., etc.
 COPY src ./src
+COPY streamlit_app.py ./streamlit_app.py
+COPY README.md ./README.md
 
 # Copy tests into the image
 COPY test ./tests
-# Ensure appuser can write under /app (pytest cache, etc.)
-RUN chown -R appuser:appuser /app
+# Ensure appuser can write under /app (pytest cache, history data, etc.)
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
 
 # Cambia a usuario no-root
 USER appuser
 
 # Expone el puerto de la app
-EXPOSE 3000
+EXPOSE 3000 8501
 
 # Ejecuta Uvicorn apuntando al módulo ASGI "app.main:app"
 # (FastAPI + Uvicorn; /docs y /redoc vienen incluidos automáticamente)

@@ -48,6 +48,7 @@ docker compose up --build -d
 
 Esto levantará el servicio en el puerto 3000.  
 Swagger estará disponible en http://localhost:3000/docs.
+Si quieres ver la previsualización tipo Flutter con Streamlit, también se publica en http://localhost:8501.
 
 Para detenerlo:
 ```bash
@@ -59,6 +60,8 @@ docker compose down
 ## Endpoint principal
 
 `POST /portfolio/value`
+
+Guarda cada valuación (timestamp, fiat, total) en `data/history.json` para poder renderizar gráficas sin base de datos.
 
 **Input (JSON):**
 ```json
@@ -97,6 +100,49 @@ docker compose down
 
 ---
 
+## Endpoint de gráficas (para Flutter)
+
+`GET /portfolio/charts?fiat_currency=CLP`
+
+Devuelve PNGs en base64 ya prerenderados y la serie cruda:
+
+```json
+{
+  "fiat_currency": "CLP",
+  "history_chart_png_base64": "<...>",
+  "monthly_chart_png_base64": "<...>",
+  "series": [
+    {"timestamp": "2025-01-01T00:00:00Z", "total_value": 123456789.0},
+    {"timestamp": "2025-02-01T00:00:00Z", "total_value": 111000000.0}
+  ]
+}
+```
+
+Notas:
+- Los PNG usan backend headless (Matplotlib Agg); no requiere GUI.
+- El archivo `data/history.json` debe ser escribible en el entorno de despliegue.
+- Si no hay datos para la fiat solicitada, responde 404.
+
+---
+
+## Endpoint de gráfica por activo
+
+`GET /portfolio/asset-chart?asset=BTC&fiat_currency=CLP`
+
+Devuelve el precio unitario del activo a lo largo del tiempo (PNG base64 + serie cruda):
+```json
+{
+  "fiat_currency": "CLP",
+  "asset": "BTC",
+  "asset_chart_png_base64": "<...>",
+  "series": [
+    {"timestamp": "2025-01-01T00:00:00Z", "unit_price": 100000000.0, "qty": 0.5, "value": 50000000.0}
+  ]
+}
+```
+
+---
+
 ## Lógica de rutas
 
 - **Directa** → Si existe el par ASSET-FIAT.  
@@ -126,7 +172,7 @@ docker compose run --rm \
 
 - Solo soporta monedas fiat: CLP, COP, PEN.  
 - Se usan precios de Buda en tiempo real (`last_price`).  
-- No se almacena ni persiste información de portafolios.  
+- Se persiste solo el total de cada valuación para gráficas en `data/history.json` (sin detalles del portafolio).  
 - Solo activos con ruta directa o vía puente (BTC/USDC) son valorizados.  
 
 ---

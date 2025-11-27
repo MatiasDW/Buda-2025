@@ -9,5 +9,6 @@ class Settings:
     http_timeout: float = 10.0
     http_retries: int = 2
     buda_base: str = "https://www.buda.com/api/v2" #Should be in env file. 
+    history_path: str = "data/history.json"        #Local JSON persistence for charts without DB
 
 settings = Settings()

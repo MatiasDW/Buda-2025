@@ -3,6 +3,21 @@ from pydantic import BaseModel, Field, field_validator
 
 SUPPORTED_FIAT = {"CLP", "COP", "PEN"}
 
+class HistoryPoint(BaseModel):
+    timestamp: str
+    total_value: float
+class AssetPoint(BaseModel):
+    timestamp: str
+    unit_price: float
+    qty: float
+    value: float
+
+class AssetChartResponse(BaseModel):
+    fiat_currency: str
+    asset: str
+    asset_chart_png_base64: str
+    series: List[AssetPoint]
+
 class PortfolioInput(BaseModel):
     """
     HTTP request body for the valuation endpoint.
@@ -40,3 +55,9 @@ class PortfolioResult(BaseModel): #portfolio result model
     total_value: float
     breakdown: Dict[str, AssetBreakdown]
     unpriced_assets: List[str]
+
+class ChartResponse(BaseModel):
+    fiat_currency: str
+    history_chart_png_base64: str
+    monthly_chart_png_base64: str
+    series: List[HistoryPoint]
